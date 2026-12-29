@@ -86,6 +86,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		if logErr == nil && adapter != nil && config != nil {
 			logErr = runScriptCommand(config.Interface.PreDown, config.Name)
 		}
+		session = split.leaveResolvers(args[0], session)
 		CleanUp(args[0])
 		if watcher != nil {
 			watcher.Destroy()

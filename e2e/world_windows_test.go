@@ -14,6 +14,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/tun"
@@ -111,6 +112,8 @@ func (w *world) answer(c io.Writer, question []byte) {
 		return
 	}
 	w.asked.Add(1)
+	// As from a server far away, so that some questions are always on their way.
+	time.Sleep(100 * time.Millisecond)
 	end := name + 13 // of the question: the name, its type and class
 	a := append([]byte(nil), question[:end]...)
 	copy(a[2:], []byte{0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0})

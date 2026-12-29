@@ -40,6 +40,9 @@ const (
 	managedNameRules = `SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig`
 
 	nameRuleCheck = 5 * time.Second
+	// For lookups that are with the tunnel's servers when their rule goes. Without
+	// an answer each would take 12 seconds to fail.
+	lastAnswers = 300 * time.Millisecond
 )
 
 var (
@@ -81,6 +84,19 @@ func keepNameRule(service string, resolvers []netip.Addr) {
 	}
 }
 
+// leaveResolvers is for the end, while the tunnel and its servers are still
+// there. The split goes first, as it blocks the servers that Windows asks once
+// the rule is gone. Nil is returned for a session that it has closed.
+func (s *split) leaveResolvers(service string, session *splittunnel.Session) *splittunnel.Session {
+	if session == nil || s.mode != splittunnel.Include {
+		return session
+	}
+	session.Close()
+	CleanUp(service)
+	time.Sleep(lastAnswers)
+	return nil
+}
+
 // CleanUp removes what a service that was killed has left behind.
 func CleanUp(service string) {
 	local := registry.DeleteKey(registry.LOCAL_MACHINE, nameRules+`\`+nameRule+service) == nil
@@ -90,6 +106,9 @@ func CleanUp(service string) {
 	}
 }
 
+// nameRulesChanged has Windows go by the rules as they are now. On its own it
+// misses a change now and then while names are being looked up, and keeps to a
+// rule that is gone.
 func nameRulesChanged(managed bool) {
 	if managed && procGenerateGPNotification.Find() == nil {
 		product, _ := windows.UTF16PtrFromString("Mysterium VPN")
@@ -97,8 +116,31 @@ func nameRulesChanged(managed bool) {
 			log.Printf("Windows may keep to the old rules for names: %v", windows.Errno(code))
 		}
 	}
+	if err := tellDNSService(); err != nil {
+		log.Printf("Windows may keep to the old rules for names: %v", err)
+	}
 	// What was found by the old rules.
 	_, _, _ = procFlushDNSResolverCache.Call()
+}
+
+func tellDNSService() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	name, err := windows.UTF16PtrFromString("Dnscache")
+	if err != nil {
+		return err
+	}
+	// Not with mgr, which asks for more than Windows grants for this one.
+	service, err := windows.OpenService(m.Handle, name, windows.SERVICE_PAUSE_CONTINUE)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(service)
+	var status windows.SERVICE_STATUS
+	return windows.ControlService(service, windows.SERVICE_CONTROL_PARAMCHANGE, &status)
 }
 
 // nameTable is the one that Windows goes by.
