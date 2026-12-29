@@ -10,27 +10,27 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
-	"strings"
 
 	"github.com/mysteriumnetwork/wireguard_svc/internal/tunnel"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.zx2c4.com/wireguard/windows/conf"
 )
 
-func setupEventLog(loggerName string) (*eventlog.Log, error) {
-	err := eventlog.InstallAsEventCreate(loggerName, eventlog.Info|eventlog.Error|eventlog.Warning)
-	if err != nil && !strings.Contains(err.Error(), "registry key already exists") {
-		return nil, err
+// logError writes to the event log of Windows. A start must not depend on that:
+// Windows now and then refuses it, most often to a source that is new.
+func logError(message string) {
+	const source = "wireguard_svc"
+	events, err := eventlog.Open(source)
+	if err != nil {
+		return
 	}
-	return eventlog.Open(loggerName)
+	_ = events.Error(1, message)
+	_ = events.Close()
+	// So that Windows can show the message. An error if it is there already.
+	_ = eventlog.InstallAsEventCreate(source, eventlog.Info|eventlog.Error|eventlog.Warning)
 }
 
 func main() {
-	wlog, err := setupEventLog("wireguard_svc")
-	if err != nil {
-		log.Fatalf("Could not setup event logger: %v", err)
-	}
-
 	runAsService := flag.Bool("service", false, "run as windows service")
 	configFile := flag.String("config-file", "", "path to wireguard config file")
 	cleanUp := flag.String("clean-up", "", "remove what the service of this name has left behind when it was killed, and exit")
@@ -46,6 +46,6 @@ func main() {
 
 	conf.PresetRootDirectory(filepath.Dir(*configFile))
 	if err := tunnel.Run(*configFile); err != nil {
-		_ = wlog.Error(1, fmt.Sprintf("Service run error: %v", err))
+		logError(fmt.Sprintf("Service run error: %v", err))
 	}
 }
