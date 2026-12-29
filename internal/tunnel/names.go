@@ -1,0 +1,225 @@
+// Copyright (c) 2026 BlockDev AG
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+package tunnel
+
+import (
+	"fmt"
+	"log"
+	"net/netip"
+	"os"
+	"strings"
+	"time"
+	"unsafe"
+
+	"github.com/mysteriumnetwork/wireguard_svc/splittunnel"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+// Windows asks the DNS servers of all interfaces at once. With included
+// programs those outside the tunnel are blocked, and Windows would give each
+// lookup 12 seconds in case they answer after all. A rule of the name resolution
+// policy table has it ask the tunnel's servers only.
+//
+// Such a rule is in the registry and outlives the service. Left behind, it sends
+// the lookups of the whole machine to a server that is out of reach. So it goes
+// with a restart of Windows, and if the service is killed, Windows runs
+// [CleanUp] in its place.
+
+const (
+	// Followed by the name of the service, as there can be several.
+	nameRule = "MysteriumWireGuardDns-"
+
+	nameRules = `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`
+	// Of a machine that is managed. If it exists, Windows ignores the other one,
+	// and does not look at this one unless it is told that the policy changed.
+	managedNameRules = `SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig`
+
+	nameRuleCheck = 5 * time.Second
+	// For lookups that are with the tunnel's servers when their rule goes. Without
+	// an answer each would take 12 seconds to fail.
+	lastAnswers = 300 * time.Millisecond
+)
+
+var (
+	procRegCreateKeyEx         = windows.NewLazySystemDLL("advapi32.dll").NewProc("RegCreateKeyExW")
+	procFlushDNSResolverCache  = windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsFlushResolverCache")
+	procGenerateGPNotification = windows.NewLazySystemDLL("userenv.dll").NewProc("GenerateGPNotification")
+)
+
+// useResolvers is for right before the start of the split, which blocks the
+// servers outside. A lookup that is with them by then has the time to end, and a
+// new one does not mind that the tunnel's are not there yet: Windows asks again
+// after a second. The channel says when to look after the rule.
+func (s *split) useResolvers(service string, resolvers []netip.Addr) <-chan time.Time {
+	if s == nil || s.mode != splittunnel.Include || len(resolvers) == 0 {
+		return nil
+	}
+	err := cleanUpIfKilled(service)
+	if err == nil {
+		err = addNameRule(service, resolvers)
+	}
+	if err != nil {
+		log.Printf("Lookups of names are going to be slow: %v", err)
+		return nil
+	}
+	return time.Tick(nameRuleCheck)
+}
+
+// keepNameRule puts the rule back where it is missing: another program can have
+// cleared the table, and Windows goes by the other table once the machine is a
+// managed one.
+func keepNameRule(service string, resolvers []netip.Addr) {
+	if rule, err := registry.OpenKey(registry.LOCAL_MACHINE, nameTable()+`\`+nameRule+service, registry.READ); err == nil {
+		rule.Close()
+		return
+	}
+	log.Println("The rule for names is gone and is written again")
+	if err := addNameRule(service, resolvers); err != nil {
+		log.Println(err)
+	}
+}
+
+// leaveResolvers is for the end, while the tunnel and its servers are still
+// there. The split goes first, as it blocks the servers that Windows asks once
+// the rule is gone. Nil is returned for a session that it has closed.
+func (s *split) leaveResolvers(service string, session *splittunnel.Session) *splittunnel.Session {
+	if session == nil || s.mode != splittunnel.Include {
+		return session
+	}
+	session.Close()
+	CleanUp(service)
+	time.Sleep(lastAnswers)
+	return nil
+}
+
+// CleanUp removes what a service that was killed has left behind.
+func CleanUp(service string) {
+	local := registry.DeleteKey(registry.LOCAL_MACHINE, nameRules+`\`+nameRule+service) == nil
+	managed := registry.DeleteKey(registry.LOCAL_MACHINE, managedNameRules+`\`+nameRule+service) == nil
+	if local || managed {
+		nameRulesChanged(managed)
+	}
+}
+
+// nameRulesChanged has Windows go by the rules as they are now. On its own it
+// misses a change now and then while names are being looked up, and keeps to a
+// rule that is gone.
+func nameRulesChanged(managed bool) {
+	if managed && procGenerateGPNotification.Find() == nil {
+		product, _ := windows.UTF16PtrFromString("Mysterium VPN")
+		if code, _, _ := procGenerateGPNotification.Call(1, uintptr(unsafe.Pointer(product)), 0); code != 0 {
+			log.Printf("Windows may keep to the old rules for names: %v", windows.Errno(code))
+		}
+	}
+	if err := tellDNSService(); err != nil {
+		log.Printf("Windows may keep to the old rules for names: %v", err)
+	}
+	// What was found by the old rules.
+	_, _, _ = procFlushDNSResolverCache.Call()
+}
+
+func tellDNSService() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	name, err := windows.UTF16PtrFromString("Dnscache")
+	if err != nil {
+		return err
+	}
+	// Not with mgr, which asks for more than Windows grants for this one.
+	service, err := windows.OpenService(m.Handle, name, windows.SERVICE_PAUSE_CONTINUE)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(service)
+	var status windows.SERVICE_STATUS
+	return windows.ControlService(service, windows.SERVICE_CONTROL_PARAMCHANGE, &status)
+}
+
+// nameTable is the one that Windows goes by.
+func nameTable() string {
+	if table, err := registry.OpenKey(registry.LOCAL_MACHINE, managedNameRules, registry.READ); err == nil {
+		table.Close()
+		return managedNameRules
+	}
+	return nameRules
+}
+
+func cleanUpIfKilled(service string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(service)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := s.SetRecoveryCommand(windows.ComposeCommandLine([]string{exe, "-clean-up=" + service})); err != nil {
+		return err
+	}
+	return s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.RunCommand}}, 0)
+}
+
+func addNameRule(service string, servers []netip.Addr) error {
+	path := nameTable()
+	// Others need the table to last, so it is not left to the call for the rule.
+	table, _, err := registry.CreateKey(registry.LOCAL_MACHINE, path, registry.CREATE_SUB_KEY)
+	if err != nil {
+		return err
+	}
+	defer table.Close()
+	rule, err := createVolatileKey(table, nameRule+service)
+	if err != nil {
+		return err
+	}
+	defer rule.Close()
+
+	var list []string
+	for _, s := range servers {
+		list = append(list, s.String())
+	}
+	const all, useServers = ".", 8
+	for _, err := range []error{
+		rule.SetDWordValue("Version", 2),
+		rule.SetStringValue("DisplayName", "Mysterium VPN"),
+		rule.SetStringsValue("Name", []string{all}),
+		rule.SetStringValue("GenericDNSServers", strings.Join(list, ";")),
+		rule.SetDWordValue("ConfigOptions", useServers),
+	} {
+		if err != nil {
+			CleanUp(service)
+			return err
+		}
+	}
+	nameRulesChanged(path == managedNameRules)
+	return nil
+}
+
+// createVolatileKey is for a key that is gone after a restart. The registry
+// package cannot do that.
+func createVolatileKey(parent registry.Key, name string) (key registry.Key, err error) {
+	path, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	const volatile = 1
+	code, _, _ := procRegCreateKeyEx.Call(uintptr(parent), uintptr(unsafe.Pointer(path)), 0, 0, volatile,
+		registry.SET_VALUE, 0, uintptr(unsafe.Pointer(&key)), 0)
+	if code != 0 {
+		return 0, fmt.Errorf("create a volatile key: %w", windows.Errno(code))
+	}
+	return key, nil
+}

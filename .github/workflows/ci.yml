@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Format
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Vet
+        run: |
+          GOOS=windows GOARCH=amd64 go vet ./...
+          cd e2e && GOOS=windows GOARCH=amd64 go vet ./...
+      - name: Test
+        run: go test -race ./splittunnel ./internal/wgquick
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows Server 2025 and Windows 11.
+          - { os: windows-latest, arch: amd64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      BUILD: ${{ github.workspace }}\build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build the service
+        run: |
+          go run github.com/magefile/mage build
+          Get-FileHash -Algorithm SHA256 "$env:BUILD\*\wireguard_svc.exe" | Format-List
+
+      - name: Fetch the drivers
+        shell: pwsh
+        run: |
+          function Fetch($name, $url, $hash) {
+            $zip = "$env:RUNNER_TEMP\$name.zip"
+            Invoke-WebRequest -Uri $url -OutFile $zip
+            if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $hash) { throw "$name does not match its hash" }
+            Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\$name"
+          }
+          # What the tunnel runs on, and what the test's own networks run on.
+          Fetch wireguard-nt "https://download.wireguard.com/wireguard-nt/wireguard-nt-0.10.1.zip" 772c0b1463d8d2212716f43f06f4594d880dea4f735165bd68e388fc41b81605
+          Copy-Item "$env:RUNNER_TEMP\wireguard-nt\wireguard-nt\bin\${{ matrix.arch }}\wireguard.dll" "$env:BUILD\${{ matrix.arch }}"
+          Fetch wintun "https://www.wintun.net/builds/wintun-0.14.1.zip" 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+          Copy-Item "$env:RUNNER_TEMP\wintun\wintun\bin\${{ matrix.arch }}\wintun.dll" "$env:SystemRoot\System32"
+
+      - name: Test end to end
+        working-directory: e2e
+        env:
+          WIREGUARD_SVC: ${{ github.workspace }}\build\${{ matrix.arch }}\wireguard_svc.exe
+        run: go test -v -count=1 -timeout 8m .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch == 'amd64'
+        with:
+          name: wireguard_svc
+          path: build/*/wireguard_svc.exe
+          if-no-files-found: error
