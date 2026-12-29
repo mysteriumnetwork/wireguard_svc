@@ -33,7 +33,12 @@ func main() {
 
 	runAsService := flag.Bool("service", false, "run as windows service")
 	configFile := flag.String("config-file", "", "path to wireguard config file")
+	cleanUp := flag.String("clean-up", "", "remove what the service of this name has left behind when it was killed, and exit")
 	flag.Parse()
+	if *cleanUp != "" {
+		tunnel.CleanUp(*cleanUp)
+		return
+	}
 	if !*runAsService || *configFile == "" {
 		flag.Usage()
 		log.Fatalln()

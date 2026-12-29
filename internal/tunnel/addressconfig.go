@@ -44,7 +44,7 @@ func cleanupAddressesOnDisconnectedInterfaces(family winipcfg.AddressFamily, add
 	}
 }
 
-func configureInterface(family winipcfg.AddressFamily, conf *conf.Config, luid winipcfg.LUID) error {
+func configureInterface(family winipcfg.AddressFamily, conf *conf.Config, split *split, luid winipcfg.LUID) error {
 	retryOnFailure := services.StartedAtBoot()
 	tryTimes := 0
 startOver:
@@ -90,6 +90,7 @@ startOver:
 		r := route
 		deduplicatedRoutes = append(deduplicatedRoutes, &r)
 	}
+	deduplicatedRoutes = split.routes(conf, deduplicatedRoutes)
 
 	if !conf.Interface.TableOff {
 		err = luid.SetRoutesForFamily(family, deduplicatedRoutes)

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/mysteriumnetwork/wireguard_svc/splittunnel"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -36,6 +37,8 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 	var adapter *driver.Adapter
 	var luid winipcfg.LUID
 	var config *conf.Config
+	var split *split
+	var session *splittunnel.Session
 	var err error
 	serviceError := services.ErrorSuccess
 
@@ -83,9 +86,11 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		if logErr == nil && adapter != nil && config != nil {
 			logErr = runScriptCommand(config.Interface.PreDown, config.Name)
 		}
+		CleanUp(args[0])
 		if watcher != nil {
 			watcher.Destroy()
 		}
+		session.Close()
 		if adapter != nil {
 			adapter.Close()
 		}
@@ -108,7 +113,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		return
 	}
 
-	config, err = conf.LoadFromPath(service.Path)
+	config, split, err = loadConfig(service.Path)
 	if err != nil {
 		serviceError = services.ErrorLoadConfiguration
 		return
@@ -136,6 +141,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 	}
 
 	evaluateStaticPitfalls()
+	CleanUp(args[0])
 
 	log.Println("Watching network interfaces")
 	watcher, err = watchInterface()
@@ -193,6 +199,13 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		return
 	}
 
+	names := split.useResolvers(args[0], config.Interface.DNS)
+	session, err = split.start(config, luid)
+	if err != nil {
+		serviceError = errorSplitTunnel
+		return
+	}
+
 	log.Println("Dropping privileges")
 	err = elevate.DropAllPrivileges(true)
 	if err != nil {
@@ -211,7 +224,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		serviceError = services.ErrorDeviceBringUp
 		return
 	}
-	watcher.Configure(adapter, config, luid)
+	watcher.Configure(adapter, config, split, luid)
 
 	err = runScriptCommand(config.Interface.PostUp, config.Name)
 	if err != nil {
@@ -224,6 +237,8 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 	var started bool
 	for {
 		select {
+		case <-names:
+			keepNameRule(args[0], config.Interface.DNS)
 		case c := <-r:
 			switch c.Cmd {
 			case svc.Stop, svc.Shutdown:
@@ -234,7 +249,8 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 				log.Printf("Unexpected service control request #%d\n", c)
 			}
 		case <-watcher.started:
-			if !started {
+			// Usually both families are ready by now.
+			if !started && len(watcher.started) == 0 {
 				serviceState = svc.Running
 				changes <- svc.Status{State: serviceState, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 				log.Println("Startup complete")
