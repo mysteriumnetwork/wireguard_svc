@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mysteriumnetwork/wireguard_svc/internal/tunnel"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.zx2c4.com/wireguard/windows/conf"
-	"golang.zx2c4.com/wireguard/windows/tunnel"
 )
 
 func setupEventLog(loggerName string) (*eventlog.Log, error) {
