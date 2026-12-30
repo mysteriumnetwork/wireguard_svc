@@ -38,8 +38,7 @@ https://git.zx2c4.com/wireguard-windows/about/embeddable-dll-service/README.md
 # Names
 
 If the configuration has `DNS` servers, Windows looks up names there and nowhere
-else, for all programs and with every kind of tunnel. WireGuard for Windows does
-that only if `AllowedIPs` has a `/0`.
+else, for all programs and with every kind of tunnel.
 
 - Names that only the local network knows are not found meanwhile: neither those
   of a DNS server there, such as `router.lan`, nor those that devices announce
@@ -54,9 +53,7 @@ that only if `AllowedIPs` has a `/0`.
 - A single service of Windows looks up the names for everybody and does not say
   for whom. So with split tunneling, too, the programs outside the tunnel have
   their names from the tunnel's servers.
-- A program that asks a DNS server by itself is not held back by this. Held back
-  are only the programs in `IncludedApplications`, and all programs if
-  `AllowedIPs` has a `/0` and neither key is set, see below.
+- A program that asks a DNS server by itself is not affected by this.
 - Of several tunnels at a time, only one can have `DNS` servers.
 
 The service writes a rule into the name resolution policy table of Windows, and
