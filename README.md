@@ -41,9 +41,16 @@ If the configuration has `DNS` servers, Windows looks up names there and nowhere
 else, for all programs and with every kind of tunnel. WireGuard for Windows does
 that only if `AllowedIPs` has a `/0`.
 
-- Names that only a server in the local network knows are not found meanwhile.
-  While the tunnel has no connection, no names are found at all, such as that of
+- Names that only the local network knows are not found meanwhile: neither those
+  of a DNS server there, such as `router.lan`, nor those that devices announce
+  themselves, such as `nas.local`.
+- Names that another rule sends to a server outside the tunnel, as Tailscale and
+  some companies do, are not found either, and take 12 seconds to fail.
+- While the tunnel has no connection, no names are found at all, such as that of
   the login page of a hotel.
+- After a change of networks, Windows may say for half a minute that there is no
+  Internet. It checks each network by a name that has to be found on that network
+  alone, which fails now, and then goes by the traffic. Nothing else has to wait.
 - A single service of Windows looks up the names for everybody and does not say
   for whom. So with split tunneling, too, the programs outside the tunnel have
   their names from the tunnel's servers.
