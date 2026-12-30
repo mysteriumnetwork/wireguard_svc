@@ -54,7 +54,9 @@ that only if `AllowedIPs` has a `/0`.
 - A single service of Windows looks up the names for everybody and does not say
   for whom. So with split tunneling, too, the programs outside the tunnel have
   their names from the tunnel's servers.
-- A program that asks a DNS server by itself is not held back.
+- A program that asks a DNS server by itself is not held back by this. Held back
+  are only the programs in `IncludedApplications`, and all programs if
+  `AllowedIPs` has a `/0` and neither key is set, see below.
 - Of several tunnels at a time, only one can have `DNS` servers.
 
 The service writes a rule into the name resolution policy table of Windows, and
@@ -117,8 +119,8 @@ service of Windows, or everything to a proxy on the same machine.
 ## Listed programs that alone use the tunnel
 
 - They get out through the tunnel or not at all. The exceptions are the private
-  networks around the machine and what no `AllowedIPs` covers. A `/0` covers
-  everything, also in the other address family.
+  networks around the machine, but not DNS servers there, and what no
+  `AllowedIPs` covers. A `/0` covers everything, also in the other address family.
 - They have IPv6 through the tunnel only if it has an IPv6 address other than a
   link-local one.
 - Their connections that are open when the tunnel starts are cut.
