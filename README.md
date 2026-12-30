@@ -35,6 +35,27 @@ https://git.zx2c4.com/wireguard-windows/about/embeddable-dll-service/README.md
 
 2. The service can now be controlled via Windows Service Manager (Start/Stop)
 
+# Names
+
+If the configuration has `DNS` servers, Windows looks up names there and nowhere
+else, for all programs and with every kind of tunnel. WireGuard for Windows does
+that only if `AllowedIPs` has a `/0`.
+
+- Names that only a server in the local network knows are not found meanwhile.
+  While the tunnel has no connection, no names are found at all, such as that of
+  the login page of a hotel.
+- A single service of Windows looks up the names for everybody and does not say
+  for whom. So with split tunneling, too, the programs outside the tunnel have
+  their names from the tunnel's servers.
+- A program that asks a DNS server by itself is not held back.
+- Of several tunnels at a time, only one can have `DNS` servers.
+
+The service writes a rule into the name resolution policy table of Windows, and
+removes it when it stops. If the service is killed, Windows runs
+`wireguard_svc.exe -clean-up=<name of the service>`. The service sets that as its
+recovery command, in place of other recovery actions, and it stays set. A restart
+of Windows drops the rule too.
+
 # Split tunneling
 
 A tunnel can be for some programs only. One of two keys in the `[Interface]`
@@ -54,8 +75,7 @@ IncludedApplications = C:\Program Files\Mozilla Firefox\*, C:\Tools\curl.exe
 ```
 
 It needs **Windows 11 24H2 or Windows Server 2025**, and no driver. On an older
-Windows the service does not start with one of the keys. Without them nothing
-is different from WireGuard for Windows.
+Windows the service does not start with one of the keys.
 
 ## The list
 
@@ -95,17 +115,7 @@ service of Windows, or everything to a proxy on the same machine.
 - They have IPv6 through the tunnel only if it has an IPv6 address other than a
   link-local one.
 - Their connections that are open when the tunnel starts are cut.
-- Names are looked up by the tunnel's DNS servers for all programs. A single
-  service of Windows does that for everybody and does not say for whom. Names
-  that only a server in the local network knows are not found meanwhile. While
-  the tunnel has no connection, no names are found at all, such as that of the
-  login page of a hotel. And only one tunnel at a time can have
-  `IncludedApplications`.
-- For that, the service writes a rule into the name resolution policy table of
-  Windows, and removes it when it stops. If the service is killed, Windows runs
-  `wireguard_svc.exe -clean-up=<name of the service>`. The service sets that as
-  its recovery command, in place of other recovery actions, and it stays set. A
-  restart of Windows drops the rule too.
+- Only one tunnel at a time can have `IncludedApplications`.
 
 ## Either way
 
@@ -131,8 +141,9 @@ go test ./splittunnel ./internal/wgquick    # what can be tested elsewhere
 ```
 
 `e2e` runs the real service and driver against a server of its own and looks
-where programs end up. It changes the network of the machine, so leave it to CI
-or a virtual machine. How it is run is in `.github/workflows/ci.yml`.
+where programs end up and who is asked for names. It changes the network of the
+machine, so leave it to CI or a virtual machine. How it is run is in
+`.github/workflows/ci.yml`.
 
 # Copied code
 

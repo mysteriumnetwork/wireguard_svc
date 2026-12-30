@@ -52,7 +52,10 @@ func TestSplitTunneling(t *testing.T) {
 		t.Skip("WIREGUARD_SVC is not the path of the service, with wireguard.dll next to it")
 	}
 	if !splittunnel.Supported() {
-		t.Fatal("this Windows is too old")
+		if build := windows.RtlGetVersion().BuildNumber; build < 26100 {
+			t.Skipf("Windows build %d cannot split a tunnel", build)
+		}
+		t.Fatal("this Windows can split a tunnel, and the package does not see it")
 	}
 
 	home, laboratory, phone, vpn := newWorld(t, "home"), newWorld(t, "lab"), newWorld(t, "phone"), newWorld(t, "vpn")
@@ -164,8 +167,8 @@ func TestSplitTunneling(t *testing.T) {
 		fromTunnel(other, "vpn")
 		pings(picked, vpn)
 		pings(other, vpn)
-		find(t, picked, "name-exclude.example", "198.51.100.53")
-		find(t, other, "missing-exclude.example", "")
+		vpn.alone(t, home, picked, "exclude")
+		vpn.alone(t, home, other, "exclude-other")
 
 		t.Run("in another network", func(t *testing.T) {
 			// The phone's network is better, and then the only one.
@@ -182,9 +185,11 @@ func TestSplitTunneling(t *testing.T) {
 
 	t.Run("include", func(t *testing.T) {
 		before, bystander := keepOpen(t, picked, far), keepOpen(t, other, far)
+		home.answerAfter(700 * time.Millisecond)
 		calm := busy(t, other, "starting")
 		service.start(t, include)
 		calm()
+		home.answerAfter(100 * time.Millisecond)
 		defer func() {
 			calm := busy(t, other, "stopping")
 			service.stop(t)
@@ -241,6 +246,7 @@ func TestSplitTunneling(t *testing.T) {
 
 		t.Run("names without the rule for them", func(t *testing.T) {
 			// As if Windows had dropped it.
+			service.settle()
 			if err := registry.DeleteKey(registry.LOCAL_MACHINE, nameRule); err != nil {
 				t.Fatal(err)
 			}
@@ -526,6 +532,7 @@ type service struct {
 	*mgr.Service
 	exe, dir string
 	configs  int
+	running  time.Time
 }
 
 func newService(t *testing.T, exe string) *service {
@@ -574,10 +581,14 @@ func (s *service) start(t *testing.T, config string) {
 	if status := s.wait(t, svc.Running); status.State != svc.Running {
 		t.Fatalf("the service stopped with %d (%d)\n%s", status.Win32ExitCode, status.ServiceSpecificExitCode, s.log())
 	}
-	t.Logf("running after %v", time.Since(start).Round(time.Millisecond))
+	s.running = time.Now()
+	t.Logf("running after %v", s.running.Sub(start).Round(time.Millisecond))
 	// The second address family may still be on its way.
 	time.Sleep(300 * time.Millisecond)
 }
+
+// settle waits until the other DNS servers are blocked, which takes 5 seconds.
+func (s *service) settle() { time.Sleep(time.Until(s.running.Add(6 * time.Second))) }
 
 func (s *service) stop(t *testing.T) {
 	t.Helper()

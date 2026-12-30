@@ -39,6 +39,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 	var config *conf.Config
 	var split *split
 	var session *splittunnel.Session
+	names := names{service: args[0]}
 	var err error
 	serviceError := services.ErrorSuccess
 
@@ -86,8 +87,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		if logErr == nil && adapter != nil && config != nil {
 			logErr = runScriptCommand(config.Interface.PreDown, config.Name)
 		}
-		session = split.leaveResolvers(args[0], session)
-		CleanUp(args[0])
+		session = names.leave(session)
 		if watcher != nil {
 			watcher.Destroy()
 		}
@@ -200,7 +200,7 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 		return
 	}
 
-	names := split.useResolvers(args[0], config.Interface.DNS)
+	names.servers, names.luid, names.split = config.Interface.DNS, luid, split
 	session, err = split.start(config, luid)
 	if err != nil {
 		serviceError = errorSplitTunnel
@@ -238,8 +238,8 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 	var started bool
 	for {
 		select {
-		case <-names:
-			keepNameRule(args[0], config.Interface.DNS)
+		case <-names.check:
+			names.keepRule()
 		case c := <-r:
 			switch c.Cmd {
 			case svc.Stop, svc.Shutdown:
@@ -249,7 +249,8 @@ func (service *tunnelService) Execute(args []string, r <-chan svc.ChangeRequest,
 			default:
 				log.Printf("Unexpected service control request #%d\n", c)
 			}
-		case <-watcher.started:
+		case family := <-watcher.started:
+			names.ready(family)
 			// Usually both families are ready by now.
 			if !started && len(watcher.started) == 0 {
 				serviceState = svc.Running

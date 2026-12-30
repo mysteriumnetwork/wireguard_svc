@@ -29,6 +29,8 @@ type split struct {
 	all bool
 }
 
+func (s *split) isInclude() bool { return s != nil && s.mode == splittunnel.Include }
+
 func loadConfig(path string) (*conf.Config, *split, error) {
 	if conf.PathIsEncrypted(path) {
 		config, err := conf.LoadFromPath(path)
@@ -102,7 +104,7 @@ func (s *split) start(config *conf.Config, luid winipcfg.LUID) (*splittunnel.Ses
 
 // routes replaces those to the AllowedIPs, which would take all programs along.
 func (s *split) routes(config *conf.Config, allowed []*winipcfg.RouteData) []*winipcfg.RouteData {
-	if s == nil || s.mode != splittunnel.Include {
+	if !s.isInclude() {
 		return allowed
 	}
 	routes := []*winipcfg.RouteData{{

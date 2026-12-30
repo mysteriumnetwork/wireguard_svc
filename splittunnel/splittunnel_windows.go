@@ -64,9 +64,9 @@ type Config struct {
 	// reach anything else without the tunnel.
 	Carried []netip.Prefix
 	// Resolvers are the tunnel's DNS servers. With [Include], Windows can ask no
-	// others, on behalf of any program. It still tries, and a lookup can take 12
-	// seconds then, unless a rule of the name resolution policy table names
-	// these. Without Resolvers, names are looked up outside the tunnel.
+	// others, on behalf of any program: see [OnlyResolvers], which also says why
+	// that needs a rule for names. Without Resolvers, names are looked up outside
+	// the tunnel.
 	Resolvers []netip.Addr
 	// Log receives what happens after Start. It names no programs.
 	Log func(format string, args ...any)
@@ -74,9 +74,9 @@ type Config struct {
 
 // Session is split tunneling in force.
 type Session struct {
-	config     Config
-	dnsService *windows.SECURITY_DESCRIPTOR
-	engine     *engine
+	config Config
+	engine *engine
+	names  *Names
 
 	// What is in force. After Start, only for follow.
 	drives   [26]string
@@ -126,14 +126,8 @@ func Start(config Config) (*Session, error) {
 			config.Log("Not excluded: %v", err)
 		}
 	}
-	if config.Mode == Include {
-		if len(config.Programs) == 0 {
-			return nil, errors.New("no program to use the tunnel")
-		}
-		var err error
-		if s.dnsService, err = serviceDescriptor("Dnscache"); err != nil {
-			return nil, err
-		}
+	if config.Mode == Include && len(config.Programs) == 0 {
+		return nil, errors.New("no program to use the tunnel")
 	}
 
 	if err := enableRoutePolicies("ipv4"); err != nil {
@@ -157,6 +151,12 @@ func Start(config Config) (*Session, error) {
 		s.Close()
 		return nil, err
 	}
+	// Names are looked up by a service on behalf of all programs. It asks the
+	// servers of every interface, so the names the chosen programs need would
+	// become known outside.
+	if config.Mode == Include && len(config.Resolvers) > 0 {
+		s.names = OnlyResolvers(config.Tunnel, config.Resolvers, config.Log)
+	}
 	s.stopped.Go(s.follow)
 	return s, nil
 }
@@ -175,6 +175,7 @@ func (s *Session) Close() {
 	}
 	close(s.stop)
 	s.stopped.Wait()
+	s.names.Close()
 	s.engine.close()
 }
 
@@ -350,12 +351,6 @@ func (s *Session) addFilters(programs []program, outside []span) (ids []uint64, 
 			continue
 		}
 
-		// Names are looked up by a service on behalf of all programs. It asks
-		// the servers of every interface, so the names the chosen programs
-		// need would become known outside.
-		if len(s.config.Resolvers) > 0 {
-			add(13, actionBlock, m.isUser(s.dnsService), not(inTunnel), isPort(53), isPort(443), isPort(853))
-		}
 		add(12, actionBlock, append(slices.Clone(chosen), not(inTunnel), isPort(53))...)
 
 		var reachable []condition

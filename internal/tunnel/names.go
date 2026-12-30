@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -18,17 +19,29 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
-// Windows asks the DNS servers of all interfaces at once. With included
-// programs those outside the tunnel are blocked, and Windows would give each
-// lookup 12 seconds in case they answer after all. A rule of the name resolution
-// policy table has it ask the tunnel's servers only.
+// names has Windows ask the tunnel's DNS servers and no others. On its own it asks
+// those of all interfaces at once.
+//
+// A rule of the name resolution policy table does that. The servers outside are
+// blocked too, in case the rule is lost, and only the rule spares Windows from
+// giving each lookup 12 seconds in case they answer after all.
 //
 // Such a rule is in the registry and outlives the service. Left behind, it sends
 // the lookups of the whole machine to a server that is out of reach. So it goes
 // with a restart of Windows, and if the service is killed, Windows runs
 // [CleanUp] in its place.
+type names struct {
+	service string
+	servers []netip.Addr
+	luid    winipcfg.LUID
+	split   *split
+
+	check <-chan time.Time // says when to call keepRule
+	block *splittunnel.Names
+}
 
 const (
 	// Followed by the name of the service, as there can be several.
@@ -51,59 +64,68 @@ var (
 	procGenerateGPNotification = windows.NewLazySystemDLL("userenv.dll").NewProc("GenerateGPNotification")
 )
 
-// useResolvers is for right before the start of the split, which blocks the
-// servers outside. A lookup that is with them by then has the time to end, and a
-// new one does not mind that the tunnel's are not there yet: Windows asks again
-// after a second. The channel says when to look after the rule.
-func (s *split) useResolvers(service string, resolvers []netip.Addr) <-chan time.Time {
-	if s == nil || s.mode != splittunnel.Include || len(resolvers) == 0 {
-		return nil
+// ready is for when the tunnel has the addresses and routes of a family. Asked
+// before that, its servers do not answer.
+func (n *names) ready(family winipcfg.AddressFamily) {
+	ofFamily := func(a netip.Addr) bool { return a.Is6() == (family == windows.AF_INET6) }
+	if n.check != nil || !slices.ContainsFunc(n.servers, ofFamily) {
+		return
 	}
-	err := cleanUpIfKilled(service)
-	if err == nil {
-		err = addNameRule(service, resolvers)
-	}
-	if err != nil {
+	if err := n.writeRule(); err != nil {
 		log.Printf("Lookups of names are going to be slow: %v", err)
-		return nil
 	}
-	return time.Tick(nameRuleCheck)
+	n.check = time.Tick(nameRuleCheck)
+	if !n.split.isInclude() {
+		n.block = splittunnel.OnlyResolvers(n.luid, n.servers, log.Printf)
+	}
 }
 
-// keepNameRule puts the rule back where it is missing: another program can have
+// keepRule puts the rule back where it is missing: another program can have
 // cleared the table, and Windows goes by the other table once the machine is a
 // managed one.
-func keepNameRule(service string, resolvers []netip.Addr) {
-	if rule, err := registry.OpenKey(registry.LOCAL_MACHINE, nameTable()+`\`+nameRule+service, registry.READ); err == nil {
+func (n *names) keepRule() {
+	if rule, err := registry.OpenKey(registry.LOCAL_MACHINE, nameTable()+`\`+nameRule+n.service, registry.READ); err == nil {
 		rule.Close()
 		return
 	}
 	log.Println("The rule for names is gone and is written again")
-	if err := addNameRule(service, resolvers); err != nil {
+	if err := n.writeRule(); err != nil {
 		log.Println(err)
 	}
 }
 
-// leaveResolvers is for the end, while the tunnel and its servers are still
-// there. The split goes first, as it blocks the servers that Windows asks once
-// the rule is gone. Nil is returned for a session that it has closed.
-func (s *split) leaveResolvers(service string, session *splittunnel.Session) *splittunnel.Session {
-	if session == nil || s.mode != splittunnel.Include {
-		return session
+// leave is for the end, while the tunnel and its servers are still there. What
+// blocks the servers outside goes first, as Windows asks them once the rule is
+// gone; with included programs that is the split. Nil is returned for a session
+// that it has closed.
+func (n *names) leave(session *splittunnel.Session) *splittunnel.Session {
+	if n.split.isInclude() {
+		session.Close()
+		session = nil
 	}
-	session.Close()
-	CleanUp(service)
-	time.Sleep(lastAnswers)
-	return nil
+	n.block.Close()
+	if CleanUp(n.service) {
+		time.Sleep(lastAnswers)
+	}
+	return session
 }
 
-// CleanUp removes what a service that was killed has left behind.
-func CleanUp(service string) {
+func (n *names) writeRule() error {
+	if err := cleanUpIfKilled(n.service); err != nil {
+		return err
+	}
+	return addNameRule(n.service, n.servers)
+}
+
+// CleanUp removes the rule of a service and tells whether there was one. A
+// service that was killed has left it behind.
+func CleanUp(service string) bool {
 	local := registry.DeleteKey(registry.LOCAL_MACHINE, nameRules+`\`+nameRule+service) == nil
 	managed := registry.DeleteKey(registry.LOCAL_MACHINE, managedNameRules+`\`+nameRule+service) == nil
 	if local || managed {
 		nameRulesChanged(managed)
 	}
+	return local || managed
 }
 
 // nameRulesChanged has Windows go by the rules as they are now. On its own it

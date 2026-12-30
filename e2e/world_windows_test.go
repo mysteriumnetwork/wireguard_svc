@@ -42,6 +42,7 @@ type world struct {
 	stack *stack.Stack
 	link  *channel.Endpoint
 	asked atomic.Int32 // questions to its DNS servers
+	delay atomic.Int64 // of their answers
 	pings atomic.Int32
 	luid  winipcfg.LUID
 }
@@ -49,6 +50,7 @@ type world struct {
 func newWorld(t *testing.T, name string) *world {
 	t.Helper()
 	w := &world{name: name, link: channel.New(1024, mtu, "")}
+	w.answerAfter(100 * time.Millisecond)
 	w.stack = stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
@@ -104,6 +106,10 @@ func newWorld(t *testing.T, name string) *world {
 	return w
 }
 
+// answerAfter says how far away the DNS servers are. Some questions should always
+// be on their way.
+func (w *world) answerAfter(delay time.Duration) { w.delay.Store(int64(delay)) }
+
 // answer knows names below .example only, and some of them to be missing. The
 // machine's real DNS servers have to take care of the others.
 func (w *world) answer(c io.Writer, question []byte) {
@@ -112,8 +118,7 @@ func (w *world) answer(c io.Writer, question []byte) {
 		return
 	}
 	w.asked.Add(1)
-	// As from a server far away, so that some questions are always on their way.
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(time.Duration(w.delay.Load()))
 	end := name + 13 // of the question: the name, its type and class
 	a := append([]byte(nil), question[:end]...)
 	copy(a[2:], []byte{0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0})
