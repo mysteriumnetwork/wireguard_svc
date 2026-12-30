@@ -35,6 +35,33 @@ https://git.zx2c4.com/wireguard-windows/about/embeddable-dll-service/README.md
 
 2. The service can now be controlled via Windows Service Manager (Start/Stop)
 
+# Names
+
+If the configuration has `DNS` servers, Windows looks up names there and nowhere
+else, for all programs and with every kind of tunnel.
+
+- Names that only the local network knows are not found meanwhile: neither those
+  of a DNS server there, such as `router.lan`, nor those that devices announce
+  themselves, such as `nas.local`.
+- Names that another rule sends to a server outside the tunnel, as Tailscale and
+  some companies do, are not found either, and take 12 seconds to fail.
+- While the tunnel has no connection, no names are found at all, such as that of
+  the login page of a hotel.
+- After a change of networks, Windows may say for half a minute that there is no
+  Internet. It checks each network by a name that has to be found on that network
+  alone, which fails now, and then goes by the traffic. Nothing else has to wait.
+- A single service of Windows looks up the names for everybody and does not say
+  for whom. So with split tunneling, too, the programs outside the tunnel have
+  their names from the tunnel's servers.
+- A program that asks a DNS server by itself is not affected by this.
+- Of several tunnels at a time, only one can have `DNS` servers.
+
+The service writes a rule into the name resolution policy table of Windows, and
+removes it when it stops. If the service is killed, Windows runs
+`wireguard_svc.exe -clean-up=<name of the service>`. The service sets that as its
+recovery command, in place of other recovery actions, and it stays set. A restart
+of Windows drops the rule too.
+
 # Split tunneling
 
 A tunnel can be for some programs only. One of two keys in the `[Interface]`
@@ -54,8 +81,7 @@ IncludedApplications = C:\Program Files\Mozilla Firefox\*, C:\Tools\curl.exe
 ```
 
 It needs **Windows 11 24H2 or Windows Server 2025**, and no driver. On an older
-Windows the service does not start with one of the keys. Without them nothing
-is different from WireGuard for Windows.
+Windows the service does not start with one of the keys.
 
 ## The list
 
@@ -90,22 +116,12 @@ service of Windows, or everything to a proxy on the same machine.
 ## Listed programs that alone use the tunnel
 
 - They get out through the tunnel or not at all. The exceptions are the private
-  networks around the machine and what no `AllowedIPs` covers. A `/0` covers
-  everything, also in the other address family.
+  networks around the machine, but not DNS servers there, and what no
+  `AllowedIPs` covers. A `/0` covers everything, also in the other address family.
 - They have IPv6 through the tunnel only if it has an IPv6 address other than a
   link-local one.
 - Their connections that are open when the tunnel starts are cut.
-- Names are looked up by the tunnel's DNS servers for all programs. A single
-  service of Windows does that for everybody and does not say for whom. Names
-  that only a server in the local network knows are not found meanwhile. While
-  the tunnel has no connection, no names are found at all, such as that of the
-  login page of a hotel. And only one tunnel at a time can have
-  `IncludedApplications`.
-- For that, the service writes a rule into the name resolution policy table of
-  Windows, and removes it when it stops. If the service is killed, Windows runs
-  `wireguard_svc.exe -clean-up=<name of the service>`. The service sets that as
-  its recovery command, in place of other recovery actions, and it stays set. A
-  restart of Windows drops the rule too.
+- Only one tunnel at a time can have `IncludedApplications`.
 
 ## Either way
 
@@ -131,8 +147,9 @@ go test ./splittunnel ./internal/wgquick    # what can be tested elsewhere
 ```
 
 `e2e` runs the real service and driver against a server of its own and looks
-where programs end up. It changes the network of the machine, so leave it to CI
-or a virtual machine. How it is run is in `.github/workflows/ci.yml`.
+where programs end up and who is asked for names. It changes the network of the
+machine, so leave it to CI or a virtual machine. How it is run is in
+`.github/workflows/ci.yml`.
 
 # Copied code
 

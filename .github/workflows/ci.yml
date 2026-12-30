@@ -38,6 +38,8 @@ jobs:
           # Windows Server 2025 and Windows 11.
           - { os: windows-latest, arch: amd64 }
           - { os: windows-11-arm, arch: arm64 }
+          # Too old for split tunneling, as Windows 10 is.
+          - { os: windows-2022, arch: amd64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -79,7 +81,7 @@ jobs:
         run: go test -v -count=1 -timeout 8m .
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.arch == 'amd64'
+        if: matrix.os == 'windows-latest'
         with:
           name: wireguard_svc
           path: build/*/wireguard_svc.exe
